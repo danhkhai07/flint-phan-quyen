@@ -1,77 +1,66 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { COLUMNS, SECTIONS, type Permission, type Resource } from './data';
-import { Check, Icon } from './parts';
-import { plain } from './store';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { SECTIONS, type Permission, type Resource } from './data';
+import { Check, Icon, Note } from './parts';
+import { plain, tick } from './store';
 
-type Props = {
-  rights: Set<string>;
-  /** For one person: what the role gives, so that what differs can be marked. */
-  base?: Set<string>;
-  disabled?: boolean;
-  onChange: (ids: string[], on: boolean) => void;
-};
+type Props = { grants: string[]; onChange: (grants: string[]) => void };
+type Give = { has: Set<string>; set: (ids: string[], on: boolean) => void };
 
-function Leaf({ p, rights, base, disabled, onChange }: Props & { p: Permission }) {
-  const on = rights.has(p.id), own = base && base.has(p.id) !== on ? (on ? 'Cho riêng' : 'Chặn riêng') : '';
-  return <div className="leaf">
-    <label><Check on={on} blocked={own === 'Chặn riêng'} disabled={disabled} label={p.name} onChange={(x) => onChange([p.id], x)} /><span>{p.short}{own && <em className={on ? '' : 'no'}>{own}</em>}</span></label>
-    {p.note && <button type="button" className="note" aria-label={`Giải thích: ${p.name}`}><Icon name="info" size={16} /><span role="tooltip">{p.note}</span></button>}
-  </div>;
-}
+const HEADS = [['view', 'Xem'], ['add', 'Tạo'], ['edit', 'Chỉnh sửa'], ['remove', '']] as const;
+const Leaf = ({ p, has, set }: Give & { p: Permission }) => <Check on={has.has(p.id)} onChange={(on) => set([p.id], on)}>{p.name}</Check>;
 
-function Box({ r, ...rest }: Props & { r: Resource }) {
-  const [open, setOpen] = useState(true);
-  const ids = r.permissions.map((p) => p.id), has = ids.filter((id) => rest.rights.has(id)).length;
-  const other = r.permissions.filter((p) => p.column === 'other'), verbs = r.permissions.length > other.length;
+function Box({ r, force, ...give }: Give & { r: Resource; force: boolean }) {
+  const [open, setOpen] = useState(false), shown = open || force;
+  const ids = r.permissions.map((p) => p.id), n = ids.filter((id) => give.has.has(id)).length;
+  const other = r.permissions.filter((p) => p.column === 'other');
   return <div className="box">
-    <div className="box-head"><label className="hit"><Check on={has === ids.length} some={has > 0} disabled={rest.disabled} label={`Mọi quyền ở ${r.name}`} onChange={(x) => rest.onChange(ids, x)} /></label>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}><b>{r.name}</b><small>{has}/{ids.length}</small><Icon name="down" /></button></div>
-    {open && <div className="box-body">
-      {verbs && <div className="verbs">{COLUMNS.slice(0, 4).map((c) => { const p = r.permissions.find((x) => x.column === c.key); return p && <div key={c.key} className={'at-' + c.key}><h5>{c.name}</h5><Leaf p={p} {...rest} /></div>; })}</div>}
-      {other.length > 0 && <div><h5>Khác</h5><div className="others">{other.map((p) => <Leaf key={p.id} p={p} {...rest} />)}</div></div>}
-    </div>}
+    <div className="box-head"><Check on={n === ids.length} some={n > 0} label={`Mọi quyền ở ${r.name}`} onChange={(on) => give.set(ids, on)} />
+      <button type="button" aria-expanded={shown} onClick={() => setOpen(!open)}>{r.name}</button>{r.note && <Note>{r.note}</Note>}<button type="button" className="chevron" tabIndex={-1} aria-hidden="true" onClick={() => setOpen(!open)}><Icon name="down" size={16} /></button></div>
+    {shown && <div className="box-body"><div className="box-grid">
+      <div className="cols">{HEADS.map(([c, name]) => { const list = r.permissions.filter((p) => p.column === c); return list.length > 0 && <div key={c} className={'at-' + c}><h5>{name || r.last}</h5>{list.map((p) => <Leaf key={p.id} p={p} {...give} />)}</div>; })}</div>
+      {other.length > 0 && <div><h5>Khác</h5><div className="others">{other.map((p) => <Leaf key={p.id} p={p} {...give} />)}</div></div>}
+    </div></div>}
   </div>;
 }
 
-/** Section after section of plain check boxes, with a search box and an index at the side. */
-export const Editor = memo(function Editor(props: Props) {
+/** The long list of permissions, with a search box and an index that follows the scrolling. `head` stays on top of the list. */
+export function Editor({ grants, onChange, head }: Props & { head: ReactNode }) {
   const [find, setFind] = useState(''), [at, setAt] = useState(SECTIONS[0].id);
-  const root = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null), index = useRef<HTMLElement>(null), hold = useRef(0);
-
+  const root = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null), hold = useRef(0);
+  const has = useMemo(() => new Set(grants), [grants]);
+  const give: Give = { has, set: (ids, on) => onChange(tick(grants, ids, on)) };
+  const words = plain(find.trim());
   const shown = useMemo(() => {
-    const words = plain(find.trim());
     if (!words) return SECTIONS;
     const hit = (s: string) => plain(s).includes(words);
-    return SECTIONS.map((s) => hit(s.name) ? s : { ...s, cards: s.cards.map((c) => ({ ...c, resources: c.resources.map((r) => hit(r.name) || hit(c.name) ? r : { ...r, permissions: r.permissions.filter((p) => hit(p.name) || hit(p.note ?? '')) }).filter((r) => r.permissions.length) })).filter((c) => c.resources.length) }).filter((s) => s.cards.length);
-  }, [find]);
+    return SECTIONS.map((s) => hit(s.name) ? s : { ...s, single: s.single && hit(s.single.name) ? s.single : undefined, cards: s.cards.map((c) => hit(c.name) ? c : { ...c, resources: c.resources.filter((r) => hit(r.name) || r.permissions.some((p) => hit(p.name))) }).filter((c) => c.resources.length) }).filter((s) => s.cards.length || s.single);
+  }, [words]);
 
+  const line = () => { const h = root.current!.querySelector('.editor-head')!.getBoundingClientRect(), a = root.current!.querySelector('aside')!.getBoundingClientRect(); return a.left < h.right - 40 ? Math.max(a.bottom, h.bottom) : h.bottom; }; // on phones the index lies above the list
   useEffect(() => {
-    const track = () => { // the index follows the page
+    const box = root.current!.closest('.scroll')!;
+    const track = () => {
       if (Date.now() < hold.current) { hold.current = Date.now() + 200; return; } // still on the way to what was pressed
-      const heads = [...root.current!.querySelectorAll<HTMLElement>('section')];
-      const side = index.current!.getBoundingClientRect(), line = side.height < 150 ? side.bottom + 60 : side.top + 90; // a row above on phones, a column beside otherwise
-      const now = heads.findLast((h) => h.getBoundingClientRect().top <= line) ?? heads[0];
+      const now = [...root.current!.querySelectorAll<HTMLElement>('section')].findLast((h) => h.getBoundingClientRect().top <= line() + 60);
       if (now) setAt(now.dataset.id!);
     };
-    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { const d = document.querySelector('dialog[open]'); if (d && !d.contains(root.current)) return; e.preventDefault(); search.current!.focus(); search.current!.select(); } };
-    document.addEventListener('scroll', track, { capture: true, passive: true }); addEventListener('keydown', key);
-    return () => { document.removeEventListener('scroll', track, true); removeEventListener('keydown', key); };
+    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); search.current!.focus(); search.current!.select(); } };
+    box.addEventListener('scroll', track, { passive: true }); addEventListener('keydown', key);
+    return () => { box.removeEventListener('scroll', track); removeEventListener('keydown', key); };
   }, []);
-  useEffect(() => { const row = index.current!.querySelector('ul')!, on = row.querySelector<HTMLElement>('[aria-current=true]'); if (on && row.scrollWidth > row.clientWidth) row.scrollTo({ left: on.offsetLeft - 40, behavior: 'smooth' }); }, [at]);
-
-  const go = (id: string) => { hold.current = Date.now() + 800; setAt(id); root.current!.querySelector(`[data-id="${id}"]`)!.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+  useEffect(() => { const row = root.current!.querySelector('aside ul')!, on = row.querySelector<HTMLElement>('[aria-current=true]'); if (on && row.scrollWidth > row.clientWidth) row.scrollTo({ left: on.offsetLeft - 60, behavior: 'smooth' }); }, [at]);
+  const go = (id: string) => { hold.current = Date.now() + 500; setAt(id); const box = root.current!.closest('.scroll')!, el = root.current!.querySelector(`[data-id="${id}"]`)!; box.scrollBy({ top: el.getBoundingClientRect().top - line() - 10, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
 
   return <div className="editor" ref={root}>
-    <aside ref={index}>
-      <label className="search"><Icon name="search" /><input ref={search} type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Tìm quyền" aria-label="Tìm quyền" /></label>
-      <ul>{shown.map((s) => { const ids = s.cards.flatMap((c) => c.resources.flatMap((r) => r.permissions)); const has = ids.filter((p) => props.rights.has(p.id)).length;
-        return <li key={s.id}><button type="button" aria-current={at === s.id} onClick={() => go(s.id)}>{s.name}<small>{has}/{ids.length}</small></button></li>; })}</ul>
-    </aside>
+    <div className="editor-head">{head}</div>
+    <aside><label className="find"><Icon name="search" /><input ref={search} type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Tìm phân quyền" aria-label="Tìm phân quyền" /></label>
+      <ul>{shown.map((s) => <li key={s.id}><button type="button" aria-current={at === s.id} onClick={() => go(s.id)}>{s.name}</button></li>)}</ul></aside>
     <div className="sections">
-      {shown.length === 0 && <p className="empty">Không có quyền nào khớp với "{find.trim()}". <button type="button" className="link" onClick={() => setFind('')}>Xóa ô tìm</button></p>}
-      {shown.map((s) => <section key={s.id} data-id={s.id}><h3><img src={`./things/${s.image}.webp`} width="38" height="38" alt="" />{s.name}</h3>
-        {s.cards.map((c) => <div key={c.name} className="card">{s.cards.length > 1 && <h4>{c.name}</h4>}{c.resources.map((r) => <Box key={r.id} r={r} {...props} />)}</div>)}
+      {shown.length === 0 && <p className="empty">Không tìm thấy phân quyền "{find.trim()}"</p>}
+      {shown.map((s) => <section key={s.id} data-id={s.id}><h3>{s.name}</h3>
+        {s.single && <div className="card single"><div className="box-head"><Leaf p={s.single} {...give} /></div></div>}
+        {s.cards.map((c) => <div key={c.name} className="card"><header><h4>{c.name}</h4><p>{c.resources.map((r) => r.name).join(', ')}</p></header>{c.resources.map((r) => <Box key={r.id} r={r} force={!!words} {...give} />)}</div>)}
       </section>)}
     </div>
   </div>;
-});
+}

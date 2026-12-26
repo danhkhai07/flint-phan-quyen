@@ -1,123 +1,47 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { PERMISSIONS, SECTIONS, type Person, type Role } from './data';
-import { Editor } from './Editor';
-import { Dialog, Icon } from './parts';
-import { inOrder, rightsOf, same, useStore, type Store } from './store';
+import { useEffect, useMemo, useState } from 'react';
+import type { Branch } from './data';
+import { Buttons, Dialog, Icon, Tabs, Tell, useTell, type Ask } from './parts';
+import { Roles } from './Roles';
+import { newId, put, useStore, type Store } from './store';
+import { FilterPanel, NO_FILTER, Users } from './Users';
 
-const TABS = [['vai-tro', 'Vai trò'], ['tai-khoan', 'Tài khoản'], ['so-sanh', 'So sánh vai trò']] as const;
-type Tab = (typeof TABS)[number][0];
-type Ask = { title: string; text: string; yes: string; danger?: boolean; run: () => void; save?: () => void };
-const readTab = (): Tab => TABS.find(([id]) => id === location.hash.slice(1))?.[0] ?? 'vai-tro';
-
-function useDraft(from: Set<string>, key: string) {
-  const [draft, setDraft] = useState({ key, rights: from });
-  const rights = draft.key === key ? draft.rights : from; // another role starts from what is saved
-  const change = useCallback((ids: string[], on: boolean) => setDraft((d) => { const s = new Set(d.key === key ? d.rights : from); for (const id of ids) if (on) s.add(id); else s.delete(id); return { key, rights: s }; }), [key, from]);
-  return { rights, change, put: (s: Set<string>) => setDraft({ key, rights: s }), dirty: !same(rights, from) };
-}
+const PAGES = [['nguoi-dung', 'Quản lý người dùng', 'user', 'Cửa hàng'], ['chi-nhanh', 'Quản lý chi nhánh', 'pin', 'Cửa hàng'], ['lich-su', 'Lịch sử thao tác', 'history', 'Dữ liệu']] as const;
+type Place = { page: (typeof PAGES)[number][0]; tab: 'tai-khoan' | 'vai-tro' };
+const read = (): Place => { const h = location.hash.slice(1); return { page: PAGES.find((p) => p[0] === h)?.[0] ?? 'nguoi-dung', tab: h === 'vai-tro' ? 'vai-tro' : 'tai-khoan' }; };
 
 export function App() {
   const store = useStore();
-  const [tab, setTab] = useState(readTab), [roleId, setRoleId] = useState('ban-hang');
+  const [at, setAt] = useState(read), [filter, setFilter] = useState(NO_FILTER), [filterOn, setFilterOn] = useState(false);
   const [toast, setToast] = useState(''), [ask, setAsk] = useState<Ask>();
-  const role = store.roles.find((r) => r.id === roleId) ?? store.roles[0];
-  const saved = useMemo(() => new Set(role.grants), [role]);
-  const draft = useDraft(saved, role.id);
-
-  const save = () => { store.putRole({ ...role, grants: inOrder(draft.rights) }); setToast(`Đã lưu quyền của ${role.name}`); };
-  /** Nothing unsaved is lost without asking. */
-  const leave = (then: () => void) => {
-    if (!draft.dirty) return then();
-    setAsk({ title: 'Chưa lưu thay đổi', text: `Quyền của vai trò ${role.name} đã đổi nhưng chưa lưu.`, yes: 'Bỏ thay đổi', run: () => { draft.put(saved); then(); }, save: () => { save(); then(); } });
-  };
-  useEffect(() => { const f = () => setTab(readTab()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
-  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2400); return () => clearTimeout(t); }, [toast]);
-  useEffect(() => { if (!draft.dirty) return; const f = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener('beforeunload', f); return () => removeEventListener('beforeunload', f); }, [draft.dirty]);
-  const openTab = (id: Tab) => leave(() => { location.hash = id; setTab(id); scrollTo(0, 0); });
-
-  return <>
-    <header className="top"><img src="./flint.svg" alt="Flint" /><h1>Phân quyền</h1>
-      <nav>{TABS.map(([id, name]) => <a key={id} href={'#' + id} aria-current={tab === id ? 'page' : undefined} onClick={(e) => { e.preventDefault(); openTab(id); }}>{name}</a>)}</nav></header>
-    {tab === 'vai-tro' && <Roles store={store} role={role} draft={draft} onPick={(id) => leave(() => { setRoleId(id); scrollTo(0, 0); })} onSave={save} onCancel={() => draft.put(saved)} onAsk={setAsk} onToast={setToast} />}
-    {tab === 'tai-khoan' && <People store={store} onAsk={setAsk} onToast={setToast} />}
-    {tab === 'so-sanh' && <Compare store={store} onOpen={(id) => { setRoleId(id); openTab('vai-tro'); }} />}
-    {ask && <Dialog title={ask.title} onClose={() => setAsk(undefined)} footer={<><button type="button" className="btn" onClick={() => setAsk(undefined)}>Ở lại</button><button type="button" className={'btn' + (ask.danger ? ' danger' : '')} onClick={() => { setAsk(undefined); ask.run(); }}>{ask.yes}</button>{ask.save && <button type="button" className="btn primary" onClick={() => { setAsk(undefined); ask.save!(); }}>Lưu rồi tiếp tục</button>}</>}><p>{ask.text}</p></Dialog>}
-    {toast && <div className="toast" role="status"><Icon name="check" />{toast}</div>}
-  </>;
+  useEffect(() => { const f = () => setAt(read()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2600); return () => clearTimeout(t); }, [toast]);
+  const tell = useMemo(() => ({ toast: setToast, ask: setAsk }), []);
+  const users = at.page === 'nguoi-dung' && at.tab === 'tai-khoan', showFilter = users && filterOn;
+  return <Tell value={tell}>
+    <header className="top"><img src="./flint.svg" alt="Flint" /><span><Icon name="user" size={20} />Admin</span></header>
+    <div className="band"><b>Thiết lập</b></div>
+    <div className="page"><h1>Thiết lập</h1>
+      {showFilter ? <FilterPanel store={store} value={filter} onChange={setFilter} onClose={() => setFilterOn(false)} />
+        : <nav className="side" aria-label="Thiết lập">{PAGES.map(([id, name, icon, group], i) => <div key={id}>{PAGES[i - 1]?.[3] !== group && <small>{group}</small>}<a href={'#' + id} aria-current={at.page === id ? 'page' : undefined}><Icon name={icon} />{name}</a></div>)}</nav>}
+      <main>{at.page === 'nguoi-dung' && <><Tabs tabs={[['tai-khoan', 'Tài khoản người dùng'], ['vai-tro', 'Quản lý vai trò']] as const} at={at.tab} onPick={(t) => { location.hash = t; }} />{at.tab === 'vai-tro' ? <Roles store={store} onSee={(role) => { setFilter({ ...NO_FILTER, role, state: 'all' }); setFilterOn(true); location.hash = 'tai-khoan'; }} /> : <Users store={store} filter={filter} filterOn={filterOn} onFilter={() => setFilterOn(!filterOn)} />}</>}
+        {at.page === 'chi-nhanh' && <Branches store={store} />}{at.page === 'lich-su' && <Log store={store} />}</main>
+      <aside className="tip"><b><Icon name="bulb" />Gợi ý</b><p>{at.page === 'nguoi-dung' ? 'Tạo sẵn vai trò với các quyền hay dùng, rồi gán vai trò cho từng tài khoản để phân quyền nhanh.' : at.page === 'chi-nhanh' ? 'Mỗi tài khoản có thể giữ một vai trò khác nhau ở từng chi nhánh.' : 'Mọi thay đổi về tài khoản và vai trò đều được ghi lại ở đây.'}</p></aside></div>
+    {ask && <Dialog title={ask.title} onClose={() => setAsk(undefined)} footer={<Buttons yes={ask.yes} onNo={() => setAsk(undefined)} onYes={() => { setAsk(undefined); ask.run(); }} />}><p>{ask.text}</p></Dialog>}
+    {toast && <div className="toast" role="status" popover="manual" ref={(e) => { e?.showPopover(); }}><Icon name="check" />{toast}</div>}
+  </Tell>;
 }
 
-type RolesProps = { store: Store; role: Role; draft: ReturnType<typeof useDraft>; onPick: (id: string) => void; onSave: () => void; onCancel: () => void; onAsk: (a: Ask) => void; onToast: (s: string) => void };
-function Roles({ store, role, draft, onPick, onSave, onCancel, onAsk, onToast }: RolesProps) {
-  const [form, setForm] = useState<Role>();
-  const { roles, people } = store, users = people.filter((p) => p.role === role.id);
-  const fresh = (from?: Role): Role => ({ id: 'r' + Date.now().toString(36), name: from ? `${from.name} - Bản sao` : '', about: from && !from.locked ? from.about : '', grants: from ? from.grants : [] });
-  const drop = () => users.length
-    ? onAsk({ title: 'Chưa xóa được vai trò', text: `${users.map((u) => u.name).join(', ')} đang dùng vai trò ${role.name}. Đổi vai trò của họ ở mục Tài khoản trước.`, yes: 'Tới mục Tài khoản', run: () => { location.hash = 'tai-khoan'; } })
-    : onAsk({ title: `Xóa vai trò ${role.name}?`, text: 'Vai trò đã xóa không lấy lại được.', yes: 'Xóa vai trò', danger: true, run: () => { store.dropRole(role.id); onPick('ban-hang'); onToast(`Đã xóa vai trò ${role.name}`); } });
-  return <main className="roles">
-    <div className="role-list">
-      <label className="role-select">Vai trò<select value={role.id} onChange={(e) => onPick(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
-      <ul>{roles.map((r) => <li key={r.id}><button type="button" aria-current={r.id === role.id} onClick={() => { if (r.id !== role.id) onPick(r.id); }}><b>{r.name}{r.locked && <Icon name="lock" size={15} />}</b><small>{r.id === role.id ? draft.rights.size : r.grants.length} quyền, {people.filter((p) => p.role === r.id).length} người</small></button></li>)}</ul>
-      <div className="role-tools"><button type="button" className="btn primary" disabled={draft.dirty} onClick={() => setForm(fresh())}><Icon name="add" />Tạo vai trò</button><button type="button" className="btn" disabled={draft.dirty} onClick={() => setForm(fresh(role))}><Icon name="copy" />Sao chép</button></div>
-    </div>
-    <div className="role-main">
-      <div className="role-title"><div><h2>{role.name}</h2><p>{role.about}</p></div>
-        {!role.system && <div><button type="button" className="btn" onClick={() => setForm(role)}><Icon name="edit" />Sửa tên</button><button type="button" className="square danger" aria-label="Xóa vai trò" title="Xóa vai trò" disabled={draft.dirty} onClick={drop}><Icon name="remove" /></button></div>}</div>
-      <Editor key={role.id} rights={draft.rights} disabled={role.locked} onChange={draft.change} />
-    </div>
-    {!role.locked && <footer className="save"><span>{draft.dirty ? 'Có thay đổi chưa lưu' : ''}</span><button type="button" className="btn" disabled={!draft.dirty} onClick={onCancel}>Bỏ qua</button><button type="button" className="btn primary" disabled={!draft.dirty} onClick={onSave}><Icon name="save" />Lưu</button></footer>}
-    {form && <RoleForm role={form} taken={roles.filter((r) => r.id !== form.id).map((r) => r.name.toLowerCase())} isNew={!roles.some((r) => r.id === form.id)} onClose={() => setForm(undefined)} onSave={(r) => { store.putRole(r); setForm(undefined); if (r.id !== role.id) onPick(r.id); onToast(`Đã lưu vai trò ${r.name}`); }} />}
-  </main>;
+function Branches({ store }: { store: Store }) {
+  const { toast, ask } = useTell(), [open, setOpen] = useState<Branch>(), [name, setName] = useState(''), [error, setError] = useState('');
+  const count = (id: string) => store.users.filter((u) => u.posts[id]).length;
+  const edit = (b: Branch) => { setOpen(b); setName(b.name); setError(''); };
+  const save = () => { const n = name.trim(); if (!n) return setError('Bạn chưa nhập tên chi nhánh'); if (store.branches.some((b) => b.id !== open!.id && b.name.toLowerCase() === n.toLowerCase())) return setError('Tên chi nhánh đã có'); store.act(`${open!.name ? 'Sửa' : 'Thêm'} chi nhánh ${n}`, (s) => ({ branches: put(s.branches, { ...open!, name: n }) })); setOpen(undefined); toast('Đã lưu chi nhánh'); };
+  const drop = (b: Branch) => count(b.id) || store.branches.length === 1 ? ask({ title: 'Chưa xóa được chi nhánh', text: count(b.id) ? <><b>{b.name}</b> đang có {count(b.id)} tài khoản làm việc. Chuyển các tài khoản này trước.</> : 'Cửa hàng phải có ít nhất một chi nhánh.', yes: 'Đã hiểu', run: () => {} }) : ask({ title: 'Xóa chi nhánh?', text: <><b>{b.name}</b> sẽ bị xóa và không khôi phục được.</>, yes: 'Xóa', run: () => { store.act(`Xóa chi nhánh ${b.name}`, (s) => ({ branches: s.branches.filter((x) => x.id !== b.id) })); toast('Đã xóa chi nhánh'); } });
+  return <><div className="bar title"><h2>Quản lý chi nhánh</h2><button type="button" className="btn" onClick={() => edit({ id: newId(), name: '' })}><Icon name="add" />Thêm chi nhánh</button></div>
+    <div className="table places"><div className="tr th"><span>Tên chi nhánh</span><span>Tài khoản</span><span>Thao tác</span></div>{store.branches.map((b) => <div key={b.id} className="tr"><span>{b.name}</span><span>{count(b.id)}</span><span className="tools"><button type="button" className="square" aria-label={`Sửa ${b.name}`} onClick={() => edit(b)}><Icon name="edit" /></button><button type="button" className="square" aria-label={`Xóa ${b.name}`} onClick={() => drop(b)}><Icon name="trash" /></button></span></div>)}</div>
+    {open && <Dialog title={open.name ? 'Sửa chi nhánh' : 'Thêm chi nhánh'} onClose={() => setOpen(undefined)} footer={<Buttons onNo={() => setOpen(undefined)} onYes={save} />}><div className="fields"><label className={error ? 'bad' : ''}>Tên chi nhánh<input autoFocus value={name} maxLength={60} placeholder="Bắt buộc" onChange={(e) => { setName(e.target.value); setError(''); }} />{error && <em role="alert">{error}</em>}</label></div></Dialog>}</>;
 }
 
-function RoleForm({ role, taken, isNew, onClose, onSave }: { role: Role; taken: string[]; isNew: boolean; onClose: () => void; onSave: (r: Role) => void }) {
-  const [name, setName] = useState(role.name), [about, setAbout] = useState(role.about);
-  const used = taken.includes(name.trim().toLowerCase()), ok = !!name.trim() && !used;
-  return <Dialog title={isNew ? 'Tạo vai trò' : 'Sửa vai trò'} onClose={onClose} footer={<><button type="button" className="btn" onClick={onClose}>Hủy</button><button form="role-form" className="btn primary" disabled={!ok}>Lưu vai trò</button></>}>
-    <form id="role-form" onSubmit={(e) => { e.preventDefault(); if (ok) onSave({ ...role, name: name.trim(), about: about.trim() }); }}>
-      <label>Tên vai trò<input autoFocus maxLength={40} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ví dụ: Trưởng ca" />{used && <em>Đã có vai trò tên này.</em>}</label>
-      <label>Mô tả<textarea rows={3} maxLength={160} value={about} onChange={(e) => setAbout(e.target.value)} placeholder="Người này làm việc gì" /></label>
-    </form></Dialog>;
-}
-
-function People({ store, onAsk, onToast }: { store: Store; onAsk: (a: Ask) => void; onToast: (s: string) => void }) {
-  const [open, setOpen] = useState<Person>();
-  return <main><ul className="people">{store.people.map((p) => { const role = store.roles.find((r) => r.id === p.role)!, own = p.allow.length + p.deny.length;
-    return <li key={p.id}><div><b>{p.name}</b><small>{p.login}</small></div><div>{role.name}{own > 0 && <em>{own} quyền riêng</em>}</div><small>{rightsOf(p, role).size} quyền</small><button type="button" className="btn" onClick={() => setOpen(p)}>Sửa quyền</button></li>; })}</ul>
-    {open && <PersonDialog store={store} person={open} onAsk={onAsk} onClose={() => setOpen(undefined)} onSaved={(p) => { store.putPerson(p); setOpen(undefined); onToast(`Đã lưu quyền của ${p.name}`); }} />}
-  </main>;
-}
-
-function PersonDialog({ store, person, onAsk, onClose, onSaved }: { store: Store; person: Person; onAsk: (a: Ask) => void; onClose: () => void; onSaved: (p: Person) => void }) {
-  const [roleId, setRoleId] = useState(person.role);
-  const [own, setOwn] = useState({ allow: person.allow, deny: person.deny });
-  const role = store.roles.find((r) => r.id === roleId)!, base = useMemo(() => new Set(role.grants), [role]);
-  const rights = useMemo(() => rightsOf(own, role), [own, role]);
-  const owners = store.people.filter((p) => store.roles.find((r) => r.id === p.role)?.locked), last = owners.length === 1 && owners[0].id === person.id;
-  const change = useCallback((ids: string[], on: boolean) => setOwn((o) => { // only what differs from the role is kept
-    const allow = new Set(o.allow), deny = new Set(o.deny);
-    for (const id of ids) { allow.delete(id); deny.delete(id); if (on && !base.has(id)) allow.add(id); if (!on && base.has(id)) deny.add(id); }
-    return { allow: [...allow], deny: [...deny] };
-  }), [base]);
-  const count = own.allow.length + own.deny.length;
-  const key = (r: string, a: string[], d: string[]) => [r, [...a].sort(), '-', [...d].sort()].join();
-  const dirty = key(roleId, own.allow, own.deny) !== key(person.role, person.allow, person.deny);
-  const setRole = (id: string) => { const next = store.roles.find((r) => r.id === id)!, has = new Set(next.grants); setRoleId(id); setOwn((o) => next.locked ? { allow: [], deny: [] } : { allow: o.allow.filter((x) => !has.has(x)), deny: o.deny.filter((x) => has.has(x)) }); };
-  const close = () => dirty ? onAsk({ title: 'Chưa lưu thay đổi', text: `Quyền của ${person.name} đã đổi nhưng chưa lưu.`, yes: 'Bỏ thay đổi', run: onClose }) : onClose();
-  return <Dialog wide title={`Phân quyền của ${person.name}`} onClose={close} footer={<><span>{dirty ? 'Có thay đổi chưa lưu' : ''}</span><button type="button" className="btn" onClick={close}>Bỏ qua</button><button type="button" className="btn primary" disabled={!dirty} onClick={() => onSaved({ ...person, role: roleId, ...own })}><Icon name="save" />Lưu</button></>}>
-    <div className="person-role"><label>Vai trò<select value={roleId} disabled={last} onChange={(e) => setRole(e.target.value)}>{store.roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
-      <p>{last ? 'Cửa hàng phải có ít nhất một chủ, nên không đổi được vai trò này.' : role.locked ? 'Vai trò này luôn có mọi quyền.' : count ? <>{count} quyền khác với vai trò. <button type="button" className="link" onClick={() => setOwn({ allow: [], deny: [] })}>Trả về theo vai trò</button></> : 'Đang theo đúng vai trò. Tích hoặc bỏ tích bên dưới chỉ đổi cho riêng người này.'}</p></div>
-    <Editor rights={rights} base={base} disabled={role.locked} onChange={change} />
-  </Dialog>;
-}
-
-function Compare({ store, onOpen }: { store: Store; onOpen: (id: string) => void }) {
-  const [open, setOpen] = useState(() => new Set(['hoa-don']));
-  const has = useMemo(() => store.roles.map((r) => new Set(r.grants)), [store.roles]);
-  return <main><div className="table"><table><thead><tr><th>{PERMISSIONS.length} quyền</th>{store.roles.map((r) => <th key={r.id}><button type="button" className="link" onClick={() => onOpen(r.id)}>{r.name}</button></th>)}</tr></thead>
-    {SECTIONS.map((s) => <tbody key={s.id}><tr className="group"><th colSpan={store.roles.length + 1}><span>{s.name}</span></th></tr>
-      {s.cards.flatMap((c) => c.resources).flatMap((r) => [
-        <tr key={r.id}><th><button type="button" aria-expanded={open.has(r.id)} onClick={() => setOpen((o) => { const n = new Set(o); if (!n.delete(r.id)) n.add(r.id); return n; })}><Icon name="down" size={16} />{r.name}</button></th>{has.map((h, i) => { const n = r.permissions.filter((p) => h.has(p.id)).length; return <td key={i} className={n === r.permissions.length ? 'full' : n ? '' : 'none'}>{n === r.permissions.length ? 'Tất cả' : n ? `${n}/${r.permissions.length}` : 'Không'}</td>; })}</tr>,
-        ...(open.has(r.id) ? r.permissions.map((p) => <tr key={p.id} className="one"><th>{p.name}</th>{has.map((h, i) => <td key={i} aria-label={h.has(p.id) ? 'Có' : 'Không'}>{h.has(p.id) && <Icon name="check" />}</td>)}</tr>) : []),
-      ])}</tbody>)}</table></div></main>;
+function Log({ store }: { store: Store }) {
+  return <><div className="bar title"><h2>Lịch sử thao tác</h2></div><div className="table log"><div className="tr th"><span>Thời gian</span><span>Nội dung</span></div>{store.log.map((l) => <div key={l.at + l.text} className="tr"><span>{new Date(l.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}</span><span>{l.text}</span></div>)}{store.log.length === 0 && <p className="empty">Chưa có thao tác nào</p>}</div></>;
 }
